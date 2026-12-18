@@ -36,6 +36,12 @@ class Processes extends Component
 
     public bool $loaded = false;
 
+    /**
+     * Why the last read failed. The tables are empty while it is set, so no old data shows as current.
+     */
+    #[Locked]
+    public ?string $error = null;
+
     /** containers or processes */
     public string $tab = 'containers';
 
@@ -77,13 +83,18 @@ class Processes extends Component
         $this->authorize('update', $this->server);
         try {
             if (! $this->server->isFunctional()) {
-                return;
+                throw new \RuntimeException('The server is not reachable. Validate the server to read its processes.');
             }
             $snapshot = ServerProcesses::for($this->server)->snapshot();
             $this->host = $snapshot['host'];
             $this->containers = $snapshot['containers'];
             $this->processes = $snapshot['processes'];
+            $this->error = null;
         } catch (\Throwable $e) {
+            $this->host = [];
+            $this->containers = [];
+            $this->processes = [];
+            $this->error = $e->getMessage();
             handleError($e, $this);
         } finally {
             $this->loaded = true;
@@ -146,14 +157,16 @@ class Processes extends Component
             if (! $container) {
                 throw new \RuntimeException('Unknown container, refresh the page and try again.');
             }
-            ServerProcesses::for($this->server)->containerAction($containerId, $action);
-            auditLog('ui.server.container_action', [
+            $context = [
                 'team_id' => $this->server->team_id,
                 'server_uuid' => $this->server->uuid,
                 'server_name' => $this->server->name,
                 'container' => $container['name'],
                 'action' => $action,
-            ]);
+            ];
+            auditLog('ui.server.container_action_requested', $context);
+            ServerProcesses::for($this->server)->containerAction($containerId, $action);
+            auditLog('ui.server.container_action', $context);
             $this->dispatch('success', ucfirst($action)." sent to {$container['name']}.");
             $this->load();
         } catch (\Throwable $e) {
@@ -173,15 +186,19 @@ class Processes extends Component
             if (! $process) {
                 throw new \RuntimeException('Unknown process, refresh the page and try again.');
             }
-            ServerProcesses::for($this->server)->signalProcess($pid, $signal);
-            auditLog('ui.server.process_signaled', [
+            $context = [
                 'team_id' => $this->server->team_id,
                 'server_uuid' => $this->server->uuid,
                 'server_name' => $this->server->name,
                 'pid' => $pid,
                 'process' => $process['name'],
+                'started_at' => $process['started_at'],
                 'signal' => $signal,
-            ]);
+            ];
+            auditLog('ui.server.process_signal_requested', $context);
+            // The start time from the snapshot makes the server refuse a PID that another process took since.
+            ServerProcesses::for($this->server)->signalProcess($pid, $signal, $process['started_at']);
+            auditLog('ui.server.process_signaled', $context);
             $this->dispatch('success', "Sent SIG{$signal} to {$process['name']} ({$pid}).");
             $this->load();
         } catch (\Throwable $e) {

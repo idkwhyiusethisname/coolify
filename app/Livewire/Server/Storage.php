@@ -35,6 +35,12 @@ class Storage extends Component
 
     public bool $loaded = false;
 
+    /**
+     * Why the last read failed. The bar and lists are empty while it is set, so no old data shows as current.
+     */
+    #[Locked]
+    public ?string $error = null;
+
     /** containers, resources, or volumes */
     public string $view = 'resources';
 
@@ -56,14 +62,20 @@ class Storage extends Component
         $this->authorize('update', $this->server);
         try {
             if (! $this->server->isFunctional()) {
-                return;
+                throw new \RuntimeException('The server is not reachable. Validate the server to read its storage.');
             }
             $snapshot = ServerStorage::for($this->server)->snapshot();
             $this->disk = $snapshot['disk'];
             $this->segments = $snapshot['segments'];
             $this->containers = $snapshot['containers'];
             $this->volumes = $snapshot['volumes'];
+            $this->error = null;
         } catch (\Throwable $e) {
+            $this->disk = [];
+            $this->segments = [];
+            $this->containers = [];
+            $this->volumes = [];
+            $this->error = $e->getMessage();
             handleError($e, $this);
         } finally {
             $this->loaded = true;

@@ -2,7 +2,7 @@
 
 use App\Livewire\Server\Processes;
 use App\Models\Application;
-use App\Models\Environment;
+use App\Models\EnvironmentVariable;
 use App\Models\InstanceSettings;
 use App\Models\PrivateKey;
 use App\Models\Project;
@@ -42,7 +42,8 @@ beforeEach(function () {
         ['uuid' => (string) Str::uuid(), 'name' => 'processes-docker']
     ));
     $project = Project::factory()->create(['team_id' => $this->team->id, 'name' => 'Shop']);
-    $environment = Environment::factory()->create(['project_id' => $project->id, 'name' => 'production']);
+    // A new project creates its production environment.
+    $environment = $project->environments()->where('name', 'production')->firstOrFail();
     $this->application = Application::factory()->create([
         'uuid' => 'webappuuid0000000000000001',
         'name' => 'storefront',
@@ -85,8 +86,8 @@ function processesSnapshotOutput(): string
         $marker('stats'),
         json_encode(['ID' => substr(PROCESSES_APP_CONTAINER, 0, 12), 'CPUPerc' => '200.00%', 'MemUsage' => '1GiB / 7.5GiB', 'MemPerc' => '13.33%']),
         $marker('processes'),
-        '  4321     1 www-data                     80.0  12.5 1048576   7200 node server.js --port 3000',
-        '   812     1 root                          4.0   0.5   40960  86400 /usr/bin/dockerd -H fd://',
+        '  4321     1 www-data                     80.0  12.5 1048576   7200 Thu Dec 17 08:00:00 2026 node server.js --port 3000',
+        '   812     1 root                          4.0   0.5   40960  86400 Wed Dec 16 10:00:00 2026 /usr/bin/dockerd -H fd://',
         $marker('cgroups'),
         '/proc/4321/cgroup:docker-'.PROCESSES_APP_CONTAINER,
         '',
@@ -109,6 +110,7 @@ function fakeServerProcesses(array $extra = []): void
         '*docker logs*' => Process::result(output: implode("\n", [
             PROCESSES_MARKER.'inspect',
             json_encode([
+                'Id' => PROCESSES_APP_CONTAINER,
                 'RestartCount' => 2,
                 'State' => ['StartedAt' => '2026-12-17T08:00:00Z', 'ExitCode' => 0, 'OOMKilled' => false, 'Health' => ['Status' => 'healthy']],
                 'HostConfig' => ['Memory' => 2147483648, 'NanoCpus' => 1500000000, 'RestartPolicy' => ['Name' => 'unless-stopped']],
@@ -119,10 +121,11 @@ function fakeServerProcesses(array $extra = []): void
             '4321 www-data 80.0 12.5 1048576 7200 node server.js --port 3000',
             PROCESSES_MARKER.'logs',
             '2026-12-17T10:00:00Z listening on 3000',
+            '2026-12-17T10:00:01Z connected with DATABASE_PASSWORD=s3cret-db-password',
         ])),
         '*ps -o pid=*' => Process::result(output: implode("\n", [
             PROCESSES_MARKER.'ps',
-            ' 4321     1 www-data  80.0 12.5 1048576 7200 node server.js --port 3000',
+            ' 4321     1 www-data  80.0 12.5 1048576 7200 Thu Dec 17 08:00:00 2026 node server.js --port 3000',
             PROCESSES_MARKER.'status',
             "Name:\tnode",
             "State:\tS (sleeping)",
@@ -138,9 +141,11 @@ function fakeServerProcesses(array $extra = []): void
             PROCESSES_MARKER.'cgroup',
             '0::/system.slice/docker-'.PROCESSES_APP_CONTAINER.'.scope',
             PROCESSES_MARKER.'children',
-            ' 4400  4321 www-data   1.0  0.1  2048   60 node worker.js',
+            ' 4400  4321 www-data   1.0  0.1  2048   60 Thu Dec 17 09:59:00 2026 node worker.js',
         ])),
         '*docker ps -a*' => Process::result(output: processesContainerListOutput()),
+        // The server prints this only when the start time matched and `kill` succeeded.
+        '*kill -s*' => Process::result(output: '@@coolify-signal-sent'),
         '*' => Process::result(output: ''),
     ]);
 }
@@ -262,13 +267,67 @@ it('sends the chosen signal to a host process', function (string $signal) {
         ->call('signalProcess', 812, $signal)
         ->assertDispatched('success');
 
-    Process::assertRan(fn ($process) => str_contains(remoteProcessScript($process), "kill -s {$signal} 812"));
+    Process::assertRan(fn ($process) => str_contains(remoteProcessScript($process), "[ \"$(LC_ALL=C ps -o lstart= -p 812 | tr -s ' ' | sed 's/^ //')\" = 'Wed Dec 16 10:00:00 2026' ] && kill -s {$signal} 812 && echo @@coolify-signal-sent || true"));
 })->with(['TERM', 'KILL']);
+
+it('does not signal a process whose PID now belongs to another process', function () {
+    // The start time check fails on the server, so it prints no confirmation.
+    fakeServerProcesses(['*kill -s*' => Process::result(output: '')]);
+
+    $this->postJson("/api/v1/servers/{$this->server->uuid}/processes/812/signal", ['signal' => 'KILL', 'started_at' => 'Wed Dec 16 10:00:00 2026'], processesApiToken($this->user, $this->team, ['write']))
+        ->assertStatus(400)
+        ->assertJsonPath('message', fn (string $message) => str_contains($message, 'was not signaled'));
+});
+
+it('requires a valid start time and PID to signal a process through the API', function (string $pid, array $body, string $field) {
+    fakeServerProcesses();
+
+    $this->postJson("/api/v1/servers/{$this->server->uuid}/processes/{$pid}/signal", $body, processesApiToken($this->user, $this->team, ['write']))
+        ->assertStatus(422)
+        ->assertJsonValidationErrors($field);
+
+    Process::assertNotRan(fn ($process) => str_contains(remoteProcessScript($process), 'kill -s'));
+})->with([
+    'no start time' => ['812', ['signal' => 'TERM'], 'started_at'],
+    'start time with shell text' => ['812', ['started_at' => "Wed Dec 16 10:00:00 2026' ; reboot '"], 'started_at'],
+    'PID above the Linux maximum' => ['4194305', ['started_at' => 'Wed Dec 16 10:00:00 2026'], 'pid'],
+    'PID larger than an integer' => ['99999999999999999999', ['started_at' => 'Wed Dec 16 10:00:00 2026'], 'pid'],
+]);
+
+it('refuses process requests without a token', function () {
+    fakeServerProcesses();
+    auth()->guard('web')->logout();
+
+    $this->getJson("/api/v1/servers/{$this->server->uuid}/processes")->assertUnauthorized();
+    $this->postJson("/api/v1/servers/{$this->server->uuid}/processes/812/signal", ['started_at' => 'Wed Dec 16 10:00:00 2026'])->assertUnauthorized();
+
+    Process::assertNothingRan();
+});
+
+it('reports a failed read of the server instead of an empty list', function () {
+    fakeRemoteProcesses(['*' => Process::result(output: '', errorOutput: 'Connection refused', exitCode: 255)]);
+
+    $this->getJson("/api/v1/servers/{$this->server->uuid}/processes", processesApiToken($this->user, $this->team, ['read:sensitive']))
+        ->assertStatus(400)
+        ->assertJsonPath('message', 'Could not read the processes of this server. Check that it is reachable and try again.');
+});
+
+it('refuses a container ID prefix that matches more than one container', function () {
+    $twin = str_repeat('a', 12).str_repeat('c', 52);
+    $lines = explode("\n", processesContainerListOutput());
+    $lines[] = json_encode(['ID' => $twin, 'Names' => 'twin', 'Image' => 'busybox', 'State' => 'running', 'Status' => 'Up', 'Labels' => '']);
+    fakeServerProcesses(['*docker ps -a*' => Process::result(output: implode("\n", $lines))]);
+
+    $this->postJson("/api/v1/servers/{$this->server->uuid}/processes/containers/aaaaaaaaaaaa", ['action' => 'kill'], processesApiToken($this->user, $this->team, ['write']))
+        ->assertStatus(422);
+
+    Process::assertNotRan(fn ($process) => str_contains(remoteProcessScript($process), 'docker kill'));
+});
 
 it('refuses to signal process 1 through the API', function () {
     fakeServerProcesses();
 
-    $this->postJson("/api/v1/servers/{$this->server->uuid}/processes/1/signal", ['signal' => 'KILL'], processesApiToken($this->user, $this->team, ['write']))
+    $this->postJson("/api/v1/servers/{$this->server->uuid}/processes/1/signal", ['signal' => 'KILL', 'started_at' => 'Wed Dec 16 10:00:00 2026'], processesApiToken($this->user, $this->team, ['write']))
         ->assertStatus(400);
 
     Process::assertNotRan(fn ($process) => str_contains(remoteProcessScript($process), 'kill -s'));
@@ -279,13 +338,22 @@ it('runs kill through sudo for a non-root SSH user', function () {
     Server::flushIdentityMap();
     fakeServerProcesses();
 
-    $this->postJson("/api/v1/servers/{$this->server->uuid}/processes/812/signal", ['signal' => 'TERM'], processesApiToken($this->user, $this->team, ['write']))
+    $this->postJson("/api/v1/servers/{$this->server->uuid}/processes/812/signal", ['signal' => 'TERM', 'started_at' => 'Wed Dec 16 10:00:00 2026'], processesApiToken($this->user, $this->team, ['write']))
         ->assertOk();
 
-    Process::assertRan(fn ($process) => str_contains(remoteProcessScript($process), 'sudo kill -s TERM 812'));
+    // The check and kill run together as root, so no other process can take the PID in between.
+    Process::assertRan(fn ($process) => str_contains(remoteProcessScript($process), "sudo bash -c '[ \"$(LC_ALL=C ps -o lstart= -p 812 | tr -s '\\'' '\\'' | sed '\\''s/^ //'\\'')\" = '\\''Wed Dec 16 10:00:00 2026'\\'' ] && kill -s TERM 812 && echo @@coolify-signal-sent || true'"));
 });
 
 it('investigates a container with its limits, processes, and logs', function () {
+    // A locked variable of the application: its value must not show in the logs.
+    EnvironmentVariable::create([
+        'key' => 'DATABASE_PASSWORD',
+        'value' => 's3cret-db-password',
+        'is_shown_once' => true,
+        'resourceable_type' => Application::class,
+        'resourceable_id' => $this->application->id,
+    ]);
     fakeServerProcesses();
 
     $component = Livewire::test(Processes::class, ['server_uuid' => $this->server->uuid])
@@ -299,10 +367,11 @@ it('investigates a container with its limits, processes, and logs', function () 
         'memory_limit_configured_bytes' => 2147483648,
         'cpu_limit' => 1.5,
         'restart_policy' => 'unless-stopped',
-        'logs' => '2026-12-17T10:00:00Z listening on 3000',
-    ])->and($component->get('investigation.processes.0.pid'))->toBe(4321);
+    ])->and($component->get('investigation.processes.0.pid'))->toBe(4321)
+        ->and($component->get('investigation.logs'))->toStartWith("2026-12-17T10:00:00Z listening on 3000\n2026-12-17T10:00:01Z connected with DATABASE_PASSWORD=")
+        ->not->toContain('s3cret-db-password');
 
-    $component->assertSee('listening on 3000');
+    $component->assertSee('listening on 3000')->assertDontSee('s3cret-db-password');
 });
 
 it('investigates a host process and finds its container and resource', function () {
@@ -352,7 +421,7 @@ it('does not find the server of another team through the API', function () {
         'private_key_id' => PrivateKey::factory()->create(['team_id' => $otherTeam->id])->id,
     ]);
 
-    $this->postJson("/api/v1/servers/{$otherServer->uuid}/processes/812/signal", ['signal' => 'KILL'], processesApiToken($this->user, $this->team, ['root']))
+    $this->postJson("/api/v1/servers/{$otherServer->uuid}/processes/812/signal", ['signal' => 'KILL', 'started_at' => 'Wed Dec 16 10:00:00 2026'], processesApiToken($this->user, $this->team, ['root']))
         ->assertNotFound();
 
     Process::assertNothingRan();

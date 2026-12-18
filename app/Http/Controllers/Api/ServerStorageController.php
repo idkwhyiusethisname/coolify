@@ -7,6 +7,7 @@ use App\Models\Server;
 use App\Services\ServerStorage;
 use Illuminate\Http\JsonResponse;
 use OpenApi\Attributes as OA;
+use RuntimeException;
 
 class ServerStorageController extends Controller
 {
@@ -61,6 +62,7 @@ class ServerStorageController extends Controller
                     ]
                 )
             ),
+            new OA\Response(response: 400, ref: '#/components/responses/400'),
             new OA\Response(response: 401, ref: '#/components/responses/401'),
             new OA\Response(response: 404, ref: '#/components/responses/404'),
         ],
@@ -80,6 +82,10 @@ class ServerStorageController extends Controller
             return response()->json(['disk' => null, 'segments' => [], 'containers' => [], 'volumes' => [], 'error' => 'The server is not reachable. Validate the server to read its storage.']);
         }
 
-        return response()->json([...ServerStorage::for($server)->snapshot(), 'error' => null]);
+        try {
+            return response()->json([...ServerStorage::for($server)->snapshot(), 'error' => null]);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 400);
+        }
     }
 }

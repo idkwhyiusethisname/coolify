@@ -120,6 +120,8 @@ class ServerProcessesController extends Controller
             new OA\Property(property: 'memory_percent', type: 'number'),
             new OA\Property(property: 'memory_bytes', type: 'integer', description: 'Resident memory.'),
             new OA\Property(property: 'elapsed_seconds', type: 'integer'),
+            new OA\Property(property: 'started_at', type: 'string', example: 'Thu Dec 17 08:00:00 2026', description: 'Start time of the process. Send it to the signal endpoint.'),
+            new OA\Property(property: 'instance', type: 'boolean', description: 'The process runs in a container of this Coolify instance and cannot be signaled.'),
             new OA\Property(property: 'container_id', type: 'string', nullable: true),
             new OA\Property(property: 'container_name', type: 'string', nullable: true),
             new OA\Property(property: 'resource', ref: '#/components/schemas/ServerProcessResource'),
@@ -135,7 +137,11 @@ class ServerProcessesController extends Controller
             return response()->json(['host' => null, 'containers' => [], 'processes' => [], 'error' => 'The server is not reachable. Validate the server to read its processes.']);
         }
 
-        return response()->json([...ServerProcesses::for($server)->snapshot(), 'error' => null]);
+        try {
+            return response()->json([...ServerProcesses::for($server)->snapshot(), 'error' => null]);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 400);
+        }
     }
 
     #[OA\Get(
@@ -209,13 +215,10 @@ class ServerProcessesController extends Controller
         $action = $request->string('action')->value();
 
         return $this->run(function () use ($server, $containerId, $action) {
+            $context = ['team_id' => $server->team_id, 'server_uuid' => $server->uuid, 'container' => $containerId, 'action' => $action];
+            auditLog('api.server.container_action_requested', $context);
             ServerProcesses::for($server)->containerAction($containerId, $action);
-            auditLog('api.server.container_action', [
-                'team_id' => $server->team_id,
-                'server_uuid' => $server->uuid,
-                'container' => $containerId,
-                'action' => $action,
-            ]);
+            auditLog('api.server.container_action', $context);
 
             return response()->json(['message' => "Container {$action} done."]);
         });
@@ -240,14 +243,17 @@ class ServerProcessesController extends Controller
             new OA\Response(response: 422, ref: '#/components/responses/422'),
         ],
     )]
-    public function showProcess(string $uuid, int $pid): JsonResponse
+    public function showProcess(string $uuid, string $pid): JsonResponse
     {
         $server = $this->server($uuid);
         if ($server instanceof JsonResponse) {
             return $server;
         }
+        if (($invalid = $this->invalidPid($pid)) !== null) {
+            return $invalid;
+        }
 
-        return $this->run(fn () => response()->json(ServerProcesses::for($server)->investigateProcess($pid)));
+        return $this->run(fn () => response()->json(ServerProcesses::for($server)->investigateProcess((int) $pid)));
     }
 
     #[OA\Post(
@@ -262,8 +268,14 @@ class ServerProcessesController extends Controller
             new OA\Parameter(name: 'pid', in: 'path', required: true, description: 'Process ID', schema: new OA\Schema(type: 'integer')),
         ],
         requestBody: new OA\RequestBody(
-            required: false,
-            content: new OA\JsonContent(properties: [new OA\Property(property: 'signal', type: 'string', enum: ServerProcesses::SIGNALS, default: 'TERM')]),
+            required: true,
+            content: new OA\JsonContent(
+                required: ['started_at'],
+                properties: [
+                    new OA\Property(property: 'signal', type: 'string', enum: ServerProcesses::SIGNALS, default: 'TERM'),
+                    new OA\Property(property: 'started_at', type: 'string', example: 'Thu Dec 17 08:00:00 2026', description: 'The `started_at` of the process in the process list. The signal is refused when the PID now belongs to a process that started at another time.'),
+                ],
+            ),
         ),
         responses: [
             new OA\Response(response: 200, description: 'The signal was sent.', content: new OA\JsonContent(properties: [new OA\Property(property: 'message', type: 'string')])),
@@ -273,26 +285,31 @@ class ServerProcessesController extends Controller
             new OA\Response(response: 422, ref: '#/components/responses/422'),
         ],
     )]
-    public function signalProcess(Request $request, string $uuid, int $pid): JsonResponse
+    public function signalProcess(Request $request, string $uuid, string $pid): JsonResponse
     {
         $server = $this->server($uuid);
         if ($server instanceof JsonResponse) {
             return $server;
         }
-        $validator = Validator::make($request->all(), ['signal' => ['sometimes', 'string', 'in:'.implode(',', ServerProcesses::SIGNALS)]]);
+        if (($invalid = $this->invalidPid($pid)) !== null) {
+            return $invalid;
+        }
+        $validator = Validator::make($request->all(), [
+            'signal' => ['sometimes', 'string', 'in:'.implode(',', ServerProcesses::SIGNALS)],
+            'started_at' => ['required', 'string', 'regex:'.ServerProcesses::STARTED_AT_PATTERN],
+        ]);
         if ($validator->fails()) {
             return response()->json(['message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
         $signal = $request->string('signal', 'TERM')->value();
+        $startedAt = $request->string('started_at')->value();
+        $pid = (int) $pid;
 
-        return $this->run(function () use ($server, $pid, $signal) {
-            ServerProcesses::for($server)->signalProcess($pid, $signal);
-            auditLog('api.server.process_signaled', [
-                'team_id' => $server->team_id,
-                'server_uuid' => $server->uuid,
-                'pid' => $pid,
-                'signal' => $signal,
-            ]);
+        return $this->run(function () use ($server, $pid, $signal, $startedAt) {
+            $context = ['team_id' => $server->team_id, 'server_uuid' => $server->uuid, 'pid' => $pid, 'signal' => $signal, 'started_at' => $startedAt];
+            auditLog('api.server.process_signal_requested', $context);
+            ServerProcesses::for($server)->signalProcess($pid, $signal, $startedAt);
+            auditLog('api.server.process_signaled', $context);
 
             return response()->json(['message' => "SIG{$signal} sent to process {$pid}."]);
         });
@@ -304,6 +321,18 @@ class ServerProcessesController extends Controller
      *
      * @param  \Closure(): JsonResponse  $callback
      */
+    /**
+     * A 422 response for a PID outside 1 to 4194304 (the Linux maximum), checked before the cast to int.
+     */
+    private function invalidPid(string $pid): ?JsonResponse
+    {
+        if (preg_match('/^[1-9]\d{0,6}$/', $pid) === 1 && (int) $pid <= 4194304) {
+            return null;
+        }
+
+        return response()->json(['message' => 'Validation failed.', 'errors' => ['pid' => ['Enter a process ID from 1 to 4194304.']]], 422);
+    }
+
     private function run(\Closure $callback): JsonResponse
     {
         try {

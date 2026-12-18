@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Server;
 use Illuminate\Support\Collection;
+use RuntimeException;
 
 /**
  * Reads how the disk of a server is used: by container writable layers, Docker volumes, images,
@@ -36,7 +37,11 @@ class ServerStorage
      */
     public function snapshot(): array
     {
-        $output = instant_remote_process($this->commands(), $this->server, false, timeout: 120) ?? '';
+        $output = instant_remote_process($this->commands(), $this->server, false, timeout: 120);
+        if (blank($output)) {
+            // Every step ends with `|| true` and prints a marker, so no output means the SSH call failed.
+            throw new RuntimeException('Could not read the storage of this server. Check that it is reachable and try again.');
+        }
         $sections = $this->sections($output);
 
         $docker = $this->parseDisk($sections['disk-docker'] ?? '');
@@ -115,7 +120,7 @@ class ServerStorage
             $marker('containers'),
             remoteCommandWithTimeout("docker ps -a --no-trunc --format '{{json .}}'", 20).' || true',
             $marker('data'),
-            remoteCommandWithTimeout("du -sxb {$data}", 60)." 2>/dev/null | cut -f1 || true",
+            remoteCommandWithTimeout("du -sx -B1 {$data}", 60)." 2>/dev/null | cut -f1 || true",
         ];
     }
 

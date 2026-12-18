@@ -21,7 +21,7 @@ class ManageServerProcesses extends RestActionTool
             'investigate_container' => ['method' => 'GET', 'path' => 'servers/{uuid}/processes/containers/{container_id}', 'ability' => 'read:sensitive', 'description' => 'details, processes, and last log lines of a container'],
             'container_action' => ['method' => 'POST', 'path' => 'servers/{uuid}/processes/containers/{container_id}', 'ability' => 'write', 'confirm' => true, 'description' => 'start, stop, restart, or kill a container (data: action)'],
             'investigate_process' => ['method' => 'GET', 'path' => 'servers/{uuid}/processes/{pid}', 'ability' => 'read:sensitive', 'description' => 'details and children of a host process'],
-            'signal_process' => ['method' => 'POST', 'path' => 'servers/{uuid}/processes/{pid}/signal', 'ability' => 'write', 'confirm' => true, 'description' => 'terminate (TERM) or kill (KILL) a host process (data: signal)'],
+            'signal_process' => ['method' => 'POST', 'path' => 'servers/{uuid}/processes/{pid}/signal', 'ability' => 'write', 'confirm' => true, 'description' => 'terminate (TERM) or kill (KILL) a host process (data: signal, started_at from list)'],
         ];
     }
 
@@ -36,6 +36,6 @@ class ManageServerProcesses extends RestActionTool
 
     protected function dataDescription(): string
     {
-        return 'Request body, same fields as the REST API: action (container_action: start, stop, restart, kill), signal (signal_process: TERM or KILL, default TERM).';
+        return 'Request body, same fields as the REST API: action (container_action: start, stop, restart, kill), signal (signal_process: TERM or KILL, default TERM), started_at (signal_process, required: the started_at of the process in list; the signal is refused when the PID now belongs to another process).';
     }
 }

@@ -28,6 +28,17 @@ class ServerProcesses
 
     private const MARKER = '@@coolify-processes:';
 
+    /** Printed by the signal command when the checks passed and `kill` succeeded. */
+    private const SIGNAL_SENT = '@@coolify-signal-sent';
+
+    /** Start time as `LC_ALL=C ps -o lstart` prints it, with single spaces: "Thu Dec 17 08:00:00 2026". */
+    public const STARTED_AT_PATTERN = '/^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/';
+
+    private ?ContainerResources $resources = null;
+
+    /** @var array<string, array{labels: Collection, name: string}> */
+    private array $containerLabels = [];
+
     public function __construct(private Server $server) {}
 
     public static function for(Server $server): self
@@ -44,7 +55,11 @@ class ServerProcesses
      */
     public function snapshot(): array
     {
-        $output = instant_remote_process($this->snapshotCommands(), $this->server, false, timeout: 60) ?? '';
+        $output = instant_remote_process($this->snapshotCommands(), $this->server, false, timeout: 60);
+        if (blank($output)) {
+            // Every step ends with `|| true` and prints a marker, so no output means the SSH call failed.
+            throw new RuntimeException('Could not read the processes of this server. Check that it is reachable and try again.');
+        }
         $sections = $this->sections($output);
 
         $host = $this->parseHost($sections['host'] ?? '');
@@ -57,7 +72,10 @@ class ServerProcesses
                 $container = $containersById->get($containerIdByPid[$process['pid']] ?? '');
                 $process['container_id'] = $container['id'] ?? null;
                 $process['container_name'] = $container['name'] ?? null;
+                // A process of a container of this Coolify instance cannot be signaled from here.
+                $process['instance'] = (bool) ($container['instance'] ?? false);
                 $process['resource'] = $container['resource'] ?? null;
+                $process['command'] = $this->redact($process['command'], $container['id'] ?? null, resolveRemoteSecrets: false);
 
                 return $process;
             })
@@ -84,20 +102,40 @@ class ServerProcesses
             throw new RuntimeException("{$container['name']} runs this Coolify instance and cannot be changed from here.");
         }
 
-        instant_remote_process([remoteCommandWithTimeout("docker {$action} ".escapeshellarg($container['id']), 60)], $this->server, timeout: 75);
+        // One attempt: a retry after a lost answer could restart or stop the container twice.
+        instant_remote_process([remoteCommandWithTimeout("docker {$action} ".escapeshellarg($container['id']), 60)], $this->server, timeout: 75, maxAttempts: 1);
     }
 
     /**
-     * Send a signal to one host process.
+     * Send a signal to one host process: the one that has this PID and this start time. A PID that
+     * the host gave to another process since the snapshot is refused, and so is a process of a
+     * container of this Coolify instance. The checks and `kill` run in one shell command, so no
+     * other process can take the PID between a separate lookup and the signal.
+     *
+     * @param  string  $startedAt  The `started_at` of the process in the snapshot.
      */
-    public function signalProcess(int $pid, string $signal): void
+    public function signalProcess(int $pid, string $signal, string $startedAt): void
     {
         if (! in_array($signal, self::SIGNALS, true)) {
             throw new InvalidArgumentException('Unknown signal. Use one of: '.implode(', ', self::SIGNALS).'.');
         }
+        if (! preg_match(self::STARTED_AT_PATTERN, $startedAt)) {
+            throw new InvalidArgumentException('Enter the started_at of the process as the process list gives it, for example "Thu Dec 17 08:00:00 2026".');
+        }
         $this->assertSignalablePid($pid);
 
-        instant_remote_process(["kill -s {$signal} {$pid}"], $this->server);
+        $checks = ["[ \"$(LC_ALL=C ps -o lstart= -p {$pid} | tr -s ' ' | sed 's/^ //')\" = ".escapeshellarg($startedAt).' ]'];
+        $protected = $this->protectedContainerIds();
+        if ($protected !== []) {
+            $checks[] = "! grep -qsE '".implode('|', $protected)."' /proc/{$pid}/cgroup";
+        }
+        $command = implode(' && ', [...$checks, "kill -s {$signal} {$pid}", 'echo '.self::SIGNAL_SENT]).' || true';
+
+        // One attempt: a retry after a lost answer could signal a process that took the PID since.
+        $output = instant_remote_process([$command], $this->server, timeout: 30, maxAttempts: 1) ?? '';
+        if (! str_contains($output, self::SIGNAL_SENT)) {
+            throw new RuntimeException("Process {$pid} was not signaled: it exited or its PID now belongs to another process, it belongs to this Coolify instance, or the server refused the signal. Refresh and try again.");
+        }
     }
 
     /**
@@ -121,7 +159,10 @@ class ServerProcesses
         ], $this->server, false, timeout: 75) ?? '';
         $sections = $this->sections($output);
 
-        $inspect = json_decode(trim($sections['inspect'] ?? ''), true) ?: [];
+        $inspect = json_decode(trim($sections['inspect'] ?? ''), true);
+        if (! is_array($inspect) || data_get($inspect, 'Id') === null) {
+            throw new RuntimeException("Could not inspect {$container['name']}. It may have been removed. Refresh and try again.");
+        }
         $topLines = collect(explode("\n", trim($sections['top'] ?? '')))->filter()->slice(1);
 
         return [
@@ -152,10 +193,10 @@ class ServerProcesses
                     'memory_percent' => (float) $parts[3],
                     'memory_bytes' => (int) $parts[4] * 1024,
                     'elapsed_seconds' => (int) $parts[5],
-                    'command' => $parts[6],
+                    'command' => $this->redact($parts[6], $container['id']),
                 ];
             })->filter()->values()->all(),
-            'logs' => rtrim($sections['logs'] ?? ''),
+            'logs' => $this->redact(rtrim($sections['logs'] ?? ''), $container['id']),
         ];
     }
 
@@ -170,7 +211,7 @@ class ServerProcesses
         $this->assertValidPid($pid);
         $output = instant_remote_process([
             'echo '.escapeshellarg(self::MARKER.'ps'),
-            "ps -o pid=,ppid=,user:32=,pcpu=,pmem=,rss=,etimes=,args= -p {$pid} || true",
+            "LC_ALL=C ps -o pid=,ppid=,user:32=,pcpu=,pmem=,rss=,etimes=,lstart=,args= -p {$pid} || true",
             'echo '.escapeshellarg(self::MARKER.'status'),
             "cat /proc/{$pid}/status 2>/dev/null || true",
             'echo '.escapeshellarg(self::MARKER.'exe'),
@@ -182,7 +223,7 @@ class ServerProcesses
             'echo '.escapeshellarg(self::MARKER.'cgroup'),
             "cat /proc/{$pid}/cgroup 2>/dev/null || true",
             'echo '.escapeshellarg(self::MARKER.'children'),
-            "ps -o pid=,ppid=,user:32=,pcpu=,pmem=,rss=,etimes=,args= --ppid {$pid} || true",
+            "LC_ALL=C ps -o pid=,ppid=,user:32=,pcpu=,pmem=,rss=,etimes=,lstart=,args= --ppid {$pid} || true",
         ], $this->server, false, timeout: 45) ?? '';
         $sections = $this->sections($output);
 
@@ -201,6 +242,7 @@ class ServerProcesses
 
         $containerId = preg_match('/docker[-\/]([0-9a-f]{64})/', $sections['cgroup'] ?? '', $matches) ? $matches[1] : null;
         $container = $containerId ? $this->listContainers()->firstWhere('id', $containerId) : null;
+        $process['command'] = $this->redact($process['command'], $container['id'] ?? null);
 
         return [
             ...$process,
@@ -215,7 +257,10 @@ class ServerProcesses
             'container_id' => $container['id'] ?? null,
             'container_name' => $container['name'] ?? null,
             'resource' => $container['resource'] ?? null,
-            'children' => $this->parseProcesses($sections['children'] ?? '', null)->values()->all(),
+            'children' => $this->parseProcesses($sections['children'] ?? '', null)
+                ->map(fn (array $child) => [...$child, 'command' => $this->redact($child['command'], $container['id'] ?? null)])
+                ->values()
+                ->all(),
         ];
     }
 
@@ -240,7 +285,7 @@ class ServerProcesses
             $marker('stats'),
             remoteCommandWithTimeout("docker stats --no-stream --no-trunc --format '{{json .}}'", 25).' || true',
             $marker('processes'),
-            'ps -eo pid=,ppid=,user:32=,pcpu=,pmem=,rss=,etimes=,args= --sort=-pcpu | head -n '.self::PROCESS_LIMIT,
+            'LC_ALL=C ps -eo pid=,ppid=,user:32=,pcpu=,pmem=,rss=,etimes=,lstart=,args= --sort=-pcpu | head -n '.self::PROCESS_LIMIT,
             $marker('cgroups'),
             "grep -s -o -m1 -E 'docker[-/][0-9a-f]{64}' /proc/[0-9]*/cgroup || true",
         ];
@@ -330,7 +375,7 @@ class ServerProcesses
     private function parseContainers(string $psSection, string $statsSection, array $host): array
     {
         $stats = format_docker_command_output_to_json($statsSection)->keyBy(fn ($row) => (string) data_get($row, 'ID'));
-        $owners = ContainerResources::for($this->server);
+        $owners = $this->resources();
 
         return format_docker_command_output_to_json($psSection)
             ->map(function (array $row) use ($stats, $owners, $host) {
@@ -340,6 +385,8 @@ class ServerProcesses
                 $name = ltrim((string) str((string) data_get($row, 'Names'))->before(','), '/');
                 $running = data_get($row, 'State') === 'running';
                 $cpu = $running ? (float) rtrim((string) data_get($stat, 'CPUPerc', '0'), '%') : 0.0;
+                $labels = ContainerResources::labels((string) data_get($row, 'Labels', ''));
+                $this->containerLabels[$id] = ['labels' => $labels, 'name' => $name];
 
                 return [
                     'id' => $id,
@@ -358,7 +405,7 @@ class ServerProcesses
                         ? round($this->sizeToBytes($memoryUsed) / $host['memory_total_bytes'] * 100, 2)
                         : 0.0,
                     'instance' => $this->isInstanceContainer($name),
-                    'resource' => $owners->resolve(ContainerResources::labels((string) data_get($row, 'Labels', '')), $name),
+                    'resource' => $owners->resolve($labels, $name),
                 ];
             })
             ->sortByDesc(fn (array $container) => [$container['state'] === 'running', $container['cpu_percent'], $container['memory_bytes']])
@@ -373,8 +420,9 @@ class ServerProcesses
     {
         return collect(explode("\n", $section))
             ->map(function (string $line) use ($host) {
-                $parts = preg_split('/\s+/', trim($line), 8);
-                if (count($parts) < 8 || ! ctype_digit($parts[0])) {
+                // pid ppid user pcpu pmem rss etimes, then lstart (5 words), then the command line.
+                $parts = preg_split('/\s+/', trim($line), 13);
+                if (count($parts) < 13 || ! ctype_digit($parts[0])) {
                     return null;
                 }
                 $rss = (int) $parts[5] * 1024;
@@ -389,8 +437,9 @@ class ServerProcesses
                     'memory_percent' => (float) $parts[4],
                     'memory_bytes' => $rss,
                     'elapsed_seconds' => (int) $parts[6],
-                    'name' => basename((string) strtok($parts[7], ' ')),
-                    'command' => $parts[7],
+                    'started_at' => implode(' ', array_slice($parts, 7, 5)),
+                    'name' => basename((string) strtok($parts[12], ' ')),
+                    'command' => $parts[12],
                 ];
             })
             ->filter()
@@ -415,17 +464,56 @@ class ServerProcesses
         if (! preg_match('/^[0-9a-f]{12,64}$/', $containerId)) {
             throw new InvalidArgumentException('Enter a container ID: 12 to 64 hexadecimal characters.');
         }
-        $container = $this->listContainers()->first(fn (array $container) => str_starts_with($container['id'], $containerId));
-        if (! $container) {
+        $matches = $this->listContainers()->filter(fn (array $container) => str_starts_with($container['id'], $containerId));
+        if ($matches->isEmpty()) {
             throw new RuntimeException('This container is not on the server anymore. Refresh and try again.');
         }
+        if ($matches->count() > 1) {
+            throw new InvalidArgumentException('This ID matches more than one container. Enter more of the ID.');
+        }
 
-        return $container;
+        return $matches->first();
     }
 
     private function isInstanceContainer(string $name): bool
     {
-        return ContainerResources::for($this->server)->isInstanceContainer($name);
+        return $this->resources()->isInstanceContainer($name);
+    }
+
+    private function resources(): ContainerResources
+    {
+        return $this->resources ??= ContainerResources::for($this->server);
+    }
+
+    /**
+     * Full IDs of the containers of this Coolify instance, read fresh from the server.
+     *
+     * @return list<string>
+     */
+    private function protectedContainerIds(): array
+    {
+        if (! $this->server->isLocalhost()) {
+            return [];
+        }
+
+        return $this->listContainers()->where('instance', true)->pluck('id')
+            ->filter(fn (string $id) => preg_match('/^[0-9a-f]{64}$/', $id) === 1)
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Hide the environment values and credentials of the container's resource, as the resource
+     * log pages do. Text of a container without a resource is returned as it is.
+     */
+    private function redact(string $text, ?string $containerId, bool $resolveRemoteSecrets = true): string
+    {
+        $container = $containerId !== null ? ($this->containerLabels[$containerId] ?? null) : null;
+        if ($container === null || $text === '') {
+            return $text;
+        }
+
+        return sanitizeLogsForExport($text, $this->resources()->redactionSecrets($container['labels'], $container['name'], $resolveRemoteSecrets));
     }
 
     private function assertValidPid(int $pid): void

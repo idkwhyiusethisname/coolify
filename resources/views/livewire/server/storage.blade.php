@@ -35,8 +35,8 @@
                         <span class="sr-only">Reading disk usage from the server</span>
                         <x-skeleton.table flush :rows="2" />
                     </div>
-                @elseif (($disk['size_bytes'] ?? 0) === 0)
-                    <x-empty size="sm" title="No disk data" description="The server did not answer. Check that it is reachable and refresh." icon-name="storages" />
+                @elseif ($error !== null || ($disk['size_bytes'] ?? 0) === 0)
+                    <x-empty size="sm" title="Could not read disk usage" :description="$error ?? 'The server did not answer. Check that it is reachable and refresh.'" icon-name="storages" />
                 @else
                     <div class="flex flex-col gap-3">
                         <div class="flex items-baseline justify-between gap-3">
@@ -116,8 +116,8 @@
                     </div>
                 @elseif ($rows->isEmpty())
                     <div class="p-6">
-                        <x-empty size="sm" :title="trim($search) !== '' ? 'No matches' : 'Nothing stored'"
-                            description="Containers and volumes on this server appear here." icon-name="storages" />
+                        <x-empty size="sm" :title="$error !== null ? 'Could not read the server' : (trim($search) !== '' ? 'No matches' : 'Nothing stored')"
+                            :description="$error ?? 'Containers and volumes on this server appear here.'" icon-name="storages" />
                     </div>
                 @else
                     <div class="flex flex-col divide-y divide-neutral-200 dark:divide-white/[0.08]" wire:loading.class="opacity-50"

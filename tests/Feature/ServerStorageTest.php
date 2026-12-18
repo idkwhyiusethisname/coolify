@@ -2,7 +2,6 @@
 
 use App\Livewire\Server\Storage;
 use App\Models\Application;
-use App\Models\Environment;
 use App\Models\InstanceSettings;
 use App\Models\PrivateKey;
 use App\Models\Project;
@@ -37,10 +36,9 @@ beforeEach(function () {
         ['server_id' => $this->server->id, 'network' => 'coolify'],
         ['uuid' => (string) Str::uuid(), 'name' => 'storage-docker']
     ));
-    $environment = Environment::factory()->create([
-        'project_id' => Project::factory()->create(['team_id' => $this->team->id, 'name' => 'Shop'])->id,
-        'name' => 'production',
-    ]);
+    // A new project creates its production environment.
+    $environment = Project::factory()->create(['team_id' => $this->team->id, 'name' => 'Shop'])
+        ->environments()->where('name', 'production')->firstOrFail();
     $this->application = Application::factory()->create([
         'uuid' => 'storageapp0000000000000001',
         'name' => 'storefront',
@@ -187,6 +185,31 @@ it('runs the docker commands through sudo for a non-root SSH user', function () 
     Livewire::test(Storage::class, ['server_uuid' => $this->server->uuid])->call('load');
 
     Process::assertRan(fn ($process) => str_contains(remoteProcessScript($process), "sudo timeout -k 5s 60s docker system df --format '{{json .}}'"));
+});
+
+it('measures the Coolify data directory by the disk space it takes', function () {
+    fakeServerStorage();
+
+    Livewire::test(Storage::class, ['server_uuid' => $this->server->uuid])->call('load');
+
+    Process::assertRan(fn ($process) => str_contains(remoteProcessScript($process), "timeout -k 5s 60s du -sx -B1 '/data/coolify' 2>/dev/null | cut -f1 || true"));
+});
+
+it('shows a failed read of the server instead of an empty disk', function () {
+    fakeServerStorage();
+    $component = Livewire::test(Storage::class, ['server_uuid' => $this->server->uuid])->call('load');
+    expect($component->get('containers'))->not->toBeEmpty();
+
+    fakeRemoteProcesses(['*' => Process::result(output: '', errorOutput: 'Connection refused', exitCode: 255)]);
+    $component->call('load');
+
+    expect($component->get('error'))->toBe('Could not read the storage of this server. Check that it is reachable and try again.')
+        ->and($component->get('disk'))->toBe([])
+        ->and($component->get('containers'))->toBe([]);
+
+    $this->getJson("/api/v1/servers/{$this->server->uuid}/storage", storageApiToken($this->user, $this->team, ['read']))
+        ->assertStatus(400)
+        ->assertJsonPath('message', 'Could not read the storage of this server. Check that it is reachable and try again.');
 });
 
 it('returns the storage through the API with a read token', function () {

@@ -2,9 +2,12 @@
 
 namespace App\Services;
 
+use App\Models\EnvironmentVariable;
 use App\Models\Server;
 use App\Models\Service;
 use Closure;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 
 /**
@@ -20,6 +23,9 @@ class ContainerResources
     private const SYSTEM_CONTAINERS = ['coolify-proxy', 'coolify-sentinel', 'coolify-log-drain', 'coolify-cloudflared'];
 
     private ?Closure $resolver = null;
+
+    /** @var array<string, array{known: array<int, string>, locked: array<int, string>}> */
+    private array $secrets = [];
 
     public function __construct(private Server $server) {}
 
@@ -46,6 +52,33 @@ class ContainerResources
      */
     public function resolve(Collection $labels, string $name): ?array
     {
+        $owner = $this->owner($labels, $name);
+
+        return $owner === null ? null : $owner['resource'];
+    }
+
+    /**
+     * The values to redact from the logs and command lines of a container: the environment values
+     * and credentials of its resource, as the resource log pages redact them.
+     *
+     * @return array{known: array<int, string>, locked: array<int, string>}
+     */
+    public function redactionSecrets(Collection $labels, string $name, bool $resolveRemoteSecrets = true): array
+    {
+        $owner = $this->owner($labels, $name);
+        if ($owner === null || $owner['model'] === null) {
+            return ['known' => [], 'locked' => []];
+        }
+        $key = $owner['model']::class.':'.$owner['model']->getKey().':'.(int) $owner['preview'].':'.(int) $resolveRemoteSecrets;
+
+        return $this->secrets[$key] ??= EnvironmentVariable::logRedactionSecretsFor($owner['model'], includePreview: $owner['preview'], resolveRemoteSecrets: $resolveRemoteSecrets);
+    }
+
+    /**
+     * @return array{model: ?Model, preview: bool, resource: array<string, mixed>}|null
+     */
+    private function owner(Collection $labels, string $name): ?array
+    {
         $this->resolver ??= $this->resolver();
 
         return ($this->resolver)($labels, $name);
@@ -53,27 +86,36 @@ class ContainerResources
 
     private function resolver(): Closure
     {
-        $applications = $this->server->applications()->each->loadMissing('environment.project');
-        $databases = $this->server->databases()->each->loadMissing('environment.project');
+        $applications = $this->server->applications();
+        $databases = $this->server->databases();
+        // One query per model class, not one per resource. The database list mixes model classes.
+        foreach ([$applications, $databases] as $resources) {
+            $resources->groupBy(fn (Model $resource) => $resource::class)
+                ->each(fn (Collection $group) => EloquentCollection::make($group->all())->loadMissing('environment.project'));
+        }
         $services = Service::query()->where('server_id', $this->server->id)
             ->with(['applications', 'databases', 'environment.project'])
             ->get();
 
-        $describe = fn ($resource, string $type, ?string $part = null) => [
-            'type' => $type,
-            'name' => (string) $resource->name,
-            'uuid' => (string) $resource->uuid,
-            'link' => $resource->link(),
-            'part' => $part,
-            'project' => data_get($resource, 'environment.project.name'),
-            'environment' => data_get($resource, 'environment.name'),
+        $describe = fn ($resource, string $type, ?string $part = null, bool $preview = false) => [
+            'model' => $resource,
+            'preview' => $preview,
+            'resource' => [
+                'type' => $type,
+                'name' => (string) $resource->name,
+                'uuid' => (string) $resource->uuid,
+                'link' => $resource->link(),
+                'part' => $part,
+                'project' => data_get($resource, 'environment.project.name'),
+                'environment' => data_get($resource, 'environment.name'),
+            ],
         ];
 
         return function (Collection $labels, string $name) use ($applications, $databases, $services, $describe) {
             if (isContainerOfType($labels, 'application') && ($application = resolveContainerOwner($applications, $labels, 'application'))) {
                 $pullRequestId = (int) $labels->get('coolify.pullRequestId', 0);
 
-                return $describe($application, 'application', $pullRequestId > 0 ? "Preview #{$pullRequestId}" : null);
+                return $describe($application, 'application', $pullRequestId > 0 ? "Preview #{$pullRequestId}" : null, $pullRequestId > 0);
             }
             if ($labels->get('coolify.type') === 'service') {
                 [$service, , $part] = resolveServiceContainerOwner($services, $labels);
@@ -86,7 +128,11 @@ class ContainerResources
                 return $describe($database, 'database');
             }
             if ($this->isInstanceContainer($name) || in_array($name, self::SYSTEM_CONTAINERS, true) || $labels->get('coolify.proxy') === 'true') {
-                return ['type' => 'system', 'name' => $name, 'uuid' => null, 'link' => null, 'part' => null, 'project' => null, 'environment' => null];
+                return [
+                    'model' => null,
+                    'preview' => false,
+                    'resource' => ['type' => 'system', 'name' => $name, 'uuid' => null, 'link' => null, 'part' => null, 'project' => null, 'environment' => null],
+                ];
             }
 
             return null;

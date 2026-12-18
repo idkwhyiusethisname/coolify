@@ -29,8 +29,8 @@
                         <span class="sr-only">Reading processes from the server</span>
                         <x-skeleton.table flush :rows="3" />
                     </div>
-                @elseif ($host === [])
-                    <x-empty size="sm" title="No usage data" description="The server did not answer. Check that it is reachable and refresh." icon-name="graph" />
+                @elseif ($error !== null || $host === [])
+                    <x-empty size="sm" title="Could not read usage" :description="$error ?? 'The server did not answer. Check that it is reachable and refresh.'" icon-name="graph" />
                 @else
                     <div class="grid gap-4 md:grid-cols-2">
                         <div class="flex flex-col gap-1">
@@ -142,8 +142,8 @@
                     </div>
                 @elseif ($rows->isEmpty())
                     <div class="p-6">
-                        <x-empty size="sm" :title="trim($search) !== '' ? 'No matching processes' : 'Nothing to show'"
-                            description="Try another search or filter, or refresh." icon-name="layers" />
+                        <x-empty size="sm" :title="$error !== null ? 'Could not read the server' : (trim($search) !== '' ? 'No matching processes' : 'Nothing to show')"
+                            :description="$error ?? 'Try another search or filter, or refresh.'" icon-name="layers" />
                     </div>
                 @else
                     <div class="data-table overflow-x-auto transition-opacity" wire:loading.class="opacity-50 pointer-events-none"
@@ -223,7 +223,7 @@
                                             title="Investigate" aria-label="Investigate process {{ $row['pid'] }}">
                                             <x-reicon name="eye" class="size-3.5" />
                                         </button>
-                                        @if ($row['pid'] > 1)
+                                        @if ($row['pid'] > 1 && !$row['instance'])
                                             <x-modal-confirmation title="Stop process {{ $row['pid'] }}?"
                                                 submitAction="signalProcess({{ $row['pid'] }}, 'TERM')" :actions="[
                                                     'Send SIGTERM to ' . $row['name'] . ' (PID ' . $row['pid'] . ').',
@@ -316,9 +316,10 @@
     {{-- Investigate panel --}}
     @if ($investigation)
         <div class="fixed inset-0 z-50 flex justify-end bg-black/40" wire:key="investigation"
-            x-data x-on:keydown.escape.window="$wire.closeInvestigation()">
+            x-data="{ opener: null, init() { this.opener = document.activeElement }, destroy() { if (this.opener?.isConnected) this.opener.focus() } }"
+            x-on:keydown.escape.window="$wire.closeInvestigation()">
             <div class="absolute inset-0" wire:click="closeInvestigation" aria-hidden="true"></div>
-            <aside role="dialog" aria-modal="true" aria-labelledby="investigation-title"
+            <aside role="dialog" aria-modal="true" aria-labelledby="investigation-title" x-trap.inert.noscroll="true"
                 class="relative flex h-full w-full max-w-2xl flex-col overflow-y-auto bg-white p-5 shadow-xl dark:bg-coolgray-100">
                 <div class="mb-4 flex items-start justify-between gap-3">
                     <div class="min-w-0">
