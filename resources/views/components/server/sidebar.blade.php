@@ -150,6 +150,15 @@
             'disabled' => ! $server->isFunctional(),
         ],
         [
+            'label' => 'Storage',
+            'route' => 'server.storage',
+            'active' => $activeMenu === 'storage',
+            'icon' => 'storages',
+            'group' => 'Operations',
+            'visible' => auth()->user()?->can('update', $server),
+            'disabled' => ! $server->isFunctional(),
+        ],
+        [
             'label' => 'Images',
             'route' => 'server.docker-images',
             'active' => $activeMenu === 'docker-images',

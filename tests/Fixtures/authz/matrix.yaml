@@ -898,6 +898,27 @@ operations:
       token_read_sensitive: allow
       token_write: 403
       token_scoped_staging: 403
+  - operation: GET /server/{server}/storage
+    expect:
+      owner: allow
+      admin: allow
+      member: 403
+      grant_env_root: 403
+      grant_staging_root: 403
+      member_other_session: 403
+      other_team: 404
+      guest: login
+  - operation: GET /api/v1/servers/{server}/storage
+    expect:
+      owner: allow
+      admin: allow
+      member: 403
+      grant_env_root: 403
+      grant_app_root: 403
+      other_team: 404
+      guest: login
+      token_read: allow
+      token_scoped_staging: 403
   # UI actions without a route of their own.
   - operation: ui instance.upgrade
     effect: the Coolify upgrade starts

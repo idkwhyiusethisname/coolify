@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Models\Server;
-use App\Models\Service;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use RuntimeException;
@@ -25,7 +24,7 @@ class ServerProcesses
     public const PROCESS_LIMIT = 300;
 
     /** Containers of the Coolify instance itself. Stopping them from Coolify stops this page too. */
-    public const INSTANCE_CONTAINERS = ['coolify', 'coolify-db', 'coolify-redis', 'coolify-realtime'];
+    public const INSTANCE_CONTAINERS = ContainerResources::INSTANCE_CONTAINERS;
 
     private const MARKER = '@@coolify-processes:';
 
@@ -331,7 +330,7 @@ class ServerProcesses
     private function parseContainers(string $psSection, string $statsSection, array $host): array
     {
         $stats = format_docker_command_output_to_json($statsSection)->keyBy(fn ($row) => (string) data_get($row, 'ID'));
-        $owners = $this->ownerResolver();
+        $owners = ContainerResources::for($this->server);
 
         return format_docker_command_output_to_json($psSection)
             ->map(function (array $row) use ($stats, $owners, $host) {
@@ -359,7 +358,7 @@ class ServerProcesses
                         ? round($this->sizeToBytes($memoryUsed) / $host['memory_total_bytes'] * 100, 2)
                         : 0.0,
                     'instance' => $this->isInstanceContainer($name),
-                    'resource' => $owners($this->labels((string) data_get($row, 'Labels', '')), $name),
+                    'resource' => $owners->resolve(ContainerResources::labels((string) data_get($row, 'Labels', '')), $name),
                 ];
             })
             ->sortByDesc(fn (array $container) => [$container['state'] === 'running', $container['cpu_percent'], $container['memory_bytes']])
@@ -399,54 +398,6 @@ class ServerProcesses
     }
 
     /**
-     * A closure that finds the resource of a container from its labels and name.
-     *
-     * @return \Closure(Collection, string): ?array{type: string, name: string, uuid: ?string, link: ?string, part: ?string, project: ?string, environment: ?string}
-     */
-    private function ownerResolver(): \Closure
-    {
-        $applications = $this->server->applications()->each->loadMissing('environment.project');
-        $databases = $this->server->databases()->each->loadMissing('environment.project');
-        $services = Service::query()->where('server_id', $this->server->id)
-            ->with(['applications', 'databases', 'environment.project'])
-            ->get();
-
-        $describe = fn ($resource, string $type, ?string $part = null) => [
-            'type' => $type,
-            'name' => (string) $resource->name,
-            'uuid' => (string) $resource->uuid,
-            'link' => $resource->link(),
-            'part' => $part,
-            'project' => data_get($resource, 'environment.project.name'),
-            'environment' => data_get($resource, 'environment.name'),
-        ];
-
-        return function (Collection $labels, string $name) use ($applications, $databases, $services, $describe) {
-            if (isContainerOfType($labels, 'application') && ($application = resolveContainerOwner($applications, $labels, 'application'))) {
-                $pullRequestId = (int) $labels->get('coolify.pullRequestId', 0);
-
-                return $describe($application, 'application', $pullRequestId > 0 ? "Preview #{$pullRequestId}" : null);
-            }
-            if ($labels->get('coolify.type') === 'service') {
-                [$service, , $part] = resolveServiceContainerOwner($services, $labels);
-                if ($service) {
-                    return $describe($service, 'service', $part?->name);
-                }
-            }
-            $database = resolveContainerOwner($databases, $labels, 'database') ?? $databases->firstWhere('uuid', $name);
-            if ($database) {
-                return $describe($database, 'database');
-            }
-            if ($this->isInstanceContainer($name) || in_array($name, ['coolify-proxy', 'coolify-sentinel', 'coolify-log-drain', 'coolify-cloudflared'], true)
-                || $labels->get('coolify.proxy') === 'true') {
-                return ['type' => 'system', 'name' => $name, 'uuid' => null, 'link' => null, 'part' => null, 'project' => null, 'environment' => null];
-            }
-
-            return null;
-        };
-    }
-
-    /**
      * @return Collection<int, array<string, mixed>>
      */
     private function listContainers(): Collection
@@ -472,17 +423,9 @@ class ServerProcesses
         return $container;
     }
 
-    /**
-     * Labels of `docker ps --format {{json .}}`. format_docker_labels_to_json() fails on a container without labels.
-     */
-    private function labels(string $labels): Collection
-    {
-        return trim($labels) === '' ? collect() : format_docker_labels_to_json($labels);
-    }
-
     private function isInstanceContainer(string $name): bool
     {
-        return $this->server->isLocalhost() && in_array($name, self::INSTANCE_CONTAINERS, true);
+        return ContainerResources::for($this->server)->isInstanceContainer($name);
     }
 
     private function assertValidPid(int $pid): void
