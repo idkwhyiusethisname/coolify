@@ -141,6 +141,15 @@
             'visible' => $server->isSwarm() || ($server->team->usesSwarm() && ! $server->isBuildServer() && ! $server->settings->is_cloudflare_tunnel),
         ],
         [
+            'label' => 'Processes',
+            'route' => 'server.processes',
+            'active' => $activeMenu === 'processes',
+            'icon' => 'graph',
+            'group' => 'Operations',
+            'visible' => auth()->user()?->can('update', $server),
+            'disabled' => ! $server->isFunctional(),
+        ],
+        [
             'label' => 'Images',
             'route' => 'server.docker-images',
             'active' => $activeMenu === 'docker-images',

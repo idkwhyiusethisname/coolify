@@ -97,6 +97,7 @@ use App\Livewire\Server\Delete as DeleteServer;
 use App\Livewire\Server\Destinations as ServerDestinations;
 use App\Livewire\Server\DockerCleanup;
 use App\Livewire\Server\DockerImages;
+use App\Livewire\Server\Processes as ServerProcessesPage;
 use App\Livewire\Server\DockerRegistries as ServerDockerRegistries;
 use App\Livewire\Server\GithubRunners;
 use App\Livewire\Server\Index as ServerIndex;
@@ -563,6 +564,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
             Route::get('/terminal', ExecuteContainerCommand::class)->name('server.command')->middleware('can.access.terminal');
             Route::get('/docker-cleanup', DockerCleanup::class)->name('server.docker-cleanup');
             Route::get('/images', DockerImages::class)->name('server.docker-images');
+            Route::get('/processes', ServerProcessesPage::class)->name('server.processes')->middleware('can.update.resource');
             Route::get('/github-runners', GithubRunners::class)->name('server.github-runners');
             Route::get('/registries', ServerRegistries::class)->name('server.registries')->middleware('can.update.resource');
             Route::get('/security', ServerSecurityIndex::class)->name('server.security')->middleware('can.update.resource');

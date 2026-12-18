@@ -875,6 +875,29 @@ operations:
       member_other_session: 403
       other_team: 404
       guest: login
+  - operation: GET /server/{server}/processes
+    expect:
+      owner: allow
+      admin: allow
+      member: 403
+      grant_env_root: 403
+      grant_staging_root: 403
+      member_other_session: 403
+      other_team: 404
+      guest: login
+  - operation: GET /api/v1/servers/{server}/processes
+    expect:
+      owner: allow
+      admin: allow
+      member: 403
+      grant_env_root: 403
+      grant_app_root: 403
+      other_team: 404
+      guest: login
+      token_read: 403
+      token_read_sensitive: allow
+      token_write: 403
+      token_scoped_staging: 403
   # UI actions without a route of their own.
   - operation: ui instance.upgrade
     effect: the Coolify upgrade starts

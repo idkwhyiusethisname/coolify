@@ -417,6 +417,44 @@ test('manage_destination cannot rename or delete a destination of another team',
     'delete' => ['delete', []],
 ]);
 
+// ---------------------------------------------------------------- manage_server_processes
+
+test('manage_server_processes lists the processes of a server', function () {
+    mcpSrvMakeFunctional($this->server);
+    Process::fake(fn () => Process::result(output: implode("\n", [
+        '@@coolify-processes:host',
+        '2',
+        '2097152',
+        '1048576',
+        '0.10 0.10 0.10 1/100 99',
+        '@@coolify-processes:processes',
+        '  777     1 root   50.0  1.0  10240  60 stress --cpu 1',
+    ])));
+
+    $response = mcpSrvCall(mcpSrvToken($this->user, ['read', 'read:sensitive']), 'manage_server_processes', ['action' => 'list', 'uuid' => $this->server->uuid]);
+
+    expect(mcpSrvIsError($response))->toBeFalse(mcpSrvText($response))
+        ->and(mcpSrvText($response))->toContain('stress --cpu 1');
+});
+
+test('manage_server_processes list needs read:sensitive', function () {
+    $response = mcpSrvCall(mcpSrvToken($this->user, ['read', 'write', 'deploy']), 'manage_server_processes', ['action' => 'list', 'uuid' => $this->server->uuid]);
+
+    expect(mcpSrvIsError($response))->toBeTrue()
+        ->and(mcpSrvText($response))->toContain('read:sensitive');
+});
+
+test('manage_server_processes signal_process needs confirm', function () {
+    mcpSrvMakeFunctional($this->server);
+    Process::fake();
+
+    $response = mcpSrvCall(mcpSrvToken($this->user, ['read', 'write']), 'manage_server_processes', ['action' => 'signal_process', 'uuid' => $this->server->uuid, 'pid' => '777', 'data' => ['signal' => 'KILL']]);
+
+    expect(mcpSrvIsError($response))->toBeTrue()
+        ->and(mcpSrvText($response))->toContain('confirm=true');
+    Process::assertNothingRan();
+});
+
 // ---------------------------------------------------------------- manage_registry
 
 test('manage_registry lists registry logins without passwords', function () {
