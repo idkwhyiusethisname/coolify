@@ -312,6 +312,17 @@ it('reports a failed read of the server instead of an empty list', function () {
         ->assertJsonPath('message', 'Could not read the processes of this server. Check that it is reachable and try again.');
 });
 
+it('leaves out a container whose ID is not a Docker ID', function () {
+    $lines = explode("\n", processesSnapshotOutput());
+    $at = array_search(PROCESSES_MARKER.'stats', $lines, true);
+    array_splice($lines, $at, 0, [json_encode(['ID' => "x');alert(1);//", 'Names' => 'odd', 'Image' => 'busybox', 'State' => 'running', 'Status' => 'Up', 'Labels' => ''])]);
+    fakeServerProcesses(['*docker stats*' => Process::result(output: implode("\n", $lines))]);
+
+    $component = Livewire::test(Processes::class, ['server_uuid' => $this->server->uuid])->call('load');
+
+    expect(collect($component->get('containers'))->pluck('id')->all())->toBe([PROCESSES_APP_CONTAINER, PROCESSES_OTHER_CONTAINER]);
+});
+
 it('refuses a container ID prefix that matches more than one container', function () {
     $twin = str_repeat('a', 12).str_repeat('c', 52);
     $lines = explode("\n", processesContainerListOutput());

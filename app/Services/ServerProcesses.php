@@ -378,6 +378,8 @@ class ServerProcesses
         $owners = $this->resources();
 
         return format_docker_command_output_to_json($psSection)
+            // The ID goes into the page's click handlers, so only full Docker IDs are kept.
+            ->filter(fn (array $row) => preg_match('/^[0-9a-f]{64}$/', (string) data_get($row, 'ID')) === 1)
             ->map(function (array $row) use ($stats, $owners, $host) {
                 $id = (string) data_get($row, 'ID');
                 $stat = $stats->get($id) ?? $stats->first(fn ($stat) => str_starts_with($id, (string) data_get($stat, 'ID')) && data_get($stat, 'ID') !== '');
