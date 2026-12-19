@@ -1,9 +1,11 @@
 <?php
 
 use App\Livewire\Server\Processes;
+use App\Services\ServerProcesses;
 use App\Models\Application;
 use App\Models\EnvironmentVariable;
 use App\Models\InstanceSettings;
+use App\Models\IntegrationToken;
 use App\Models\PrivateKey;
 use App\Models\Project;
 use App\Models\Server;
@@ -11,6 +13,7 @@ use App\Models\StandaloneDocker;
 use App\Models\Team;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
@@ -403,6 +406,32 @@ it('investigates a host process and finds its container and resource', function 
         'container_id' => PROCESSES_APP_CONTAINER,
     ])->and($component->get('investigation.resource.name'))->toBe('storefront')
         ->and($component->get('investigation.children.0.pid'))->toBe(4400);
+});
+
+it('hides command lines and logs when the remote secrets of the resource cannot be fetched', function () {
+    // The application reads API_KEY from a secret manager that is down, so its value cannot be redacted.
+    Http::fake(['https://api.doppler.com/*' => Http::response(['messages' => ['Doppler is down']], 503)]);
+    $token = IntegrationToken::query()->create([
+        'team_id' => $this->team->id,
+        'provider' => 'doppler',
+        'name' => 'Doppler',
+        'token' => 'the-secret-token',
+        'capabilities' => ['secrets'],
+    ]);
+    $this->application->secretManagerLink()->create(['integration_token_id' => $token->id]);
+    $this->application->environment_variables()->create(['key' => 'API_KEY', 'value' => '{{vault.API_KEY}}']);
+    fakeServerProcesses();
+
+    $component = Livewire::test(Processes::class, ['server_uuid' => $this->server->uuid])->call('load');
+
+    expect(collect($component->get('processes'))->firstWhere('pid', 4321)['command'])->toBe(ServerProcesses::HIDDEN_TEXT)
+        // dockerd runs outside any container, so it has no resource secrets to hide.
+        ->and(collect($component->get('processes'))->firstWhere('pid', 812)['command'])->toBe('/usr/bin/dockerd -H fd://');
+
+    $component->call('investigateContainer', PROCESSES_APP_CONTAINER);
+
+    expect($component->get('investigation.logs'))->toBe(ServerProcesses::HIDDEN_TEXT)
+        ->and($component->get('investigation.processes.0.command'))->toBe(ServerProcesses::HIDDEN_TEXT);
 });
 
 it('lists processes through the API with a read:sensitive token', function () {

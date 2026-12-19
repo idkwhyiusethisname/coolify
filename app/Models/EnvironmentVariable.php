@@ -603,8 +603,10 @@ class EnvironmentVariable extends BaseModel
      *
      * Remote secrets are fetched at most once per call, and only when a variable references one.
      * Callers that already hold the fetched values, such as deployments, pass $resolveRemoteSecrets = false.
+     * When a remote secret cannot be fetched, `unresolved` lists the keys of its variables: their
+     * resolved values are not in `locked`, so a caller that must not show them can hide the text.
      *
-     * @return array{known: array<int, string>, locked: array<int, string>}
+     * @return array{known: array<int, string>, locked: array<int, string>, unresolved?: array<int, string>}
      */
     public static function logRedactionSecretsFor(Application|Service|StandalonePostgresql|StandaloneRedis|StandaloneMongodb|StandaloneMysql|StandaloneMariadb|StandaloneKeydb|StandaloneDragonfly|StandaloneClickhouse|StandaloneSqlite|null $resource, bool $includePreview = false, bool $resolveRemoteSecrets = true): array
     {
@@ -669,6 +671,7 @@ class EnvironmentVariable extends BaseModel
         }
 
         if ($remoteSecretFailure !== null) {
+            $secrets['unresolved'] = array_values(array_unique($unresolvedKeys));
             Log::warning('Could not resolve remote secrets for log redaction; their resolved values are not hidden.', [
                 'resource_type' => $resource->getMorphClass(),
                 'resource_uuid' => $resource->uuid,

@@ -61,17 +61,17 @@ class ContainerResources
      * The values to redact from the logs and command lines of a container: the environment values
      * and credentials of its resource, as the resource log pages redact them.
      *
-     * @return array{known: array<int, string>, locked: array<int, string>}
+     * @return array{known: array<int, string>, locked: array<int, string>, unresolved?: array<int, string>}
      */
-    public function redactionSecrets(Collection $labels, string $name, bool $resolveRemoteSecrets = true): array
+    public function redactionSecrets(Collection $labels, string $name): array
     {
         $owner = $this->owner($labels, $name);
         if ($owner === null || $owner['model'] === null) {
             return ['known' => [], 'locked' => []];
         }
-        $key = $owner['model']::class.':'.$owner['model']->getKey().':'.(int) $owner['preview'].':'.(int) $resolveRemoteSecrets;
+        $key = $owner['model']::class.':'.$owner['model']->getKey().':'.(int) $owner['preview'];
 
-        return $this->secrets[$key] ??= EnvironmentVariable::logRedactionSecretsFor($owner['model'], includePreview: $owner['preview'], resolveRemoteSecrets: $resolveRemoteSecrets);
+        return $this->secrets[$key] ??= EnvironmentVariable::logRedactionSecretsFor($owner['model'], includePreview: $owner['preview']);
     }
 
     /**

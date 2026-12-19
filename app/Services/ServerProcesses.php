@@ -31,6 +31,9 @@ class ServerProcesses
     /** Printed by the signal command when the checks passed and `kill` succeeded. */
     private const SIGNAL_SENT = '@@coolify-signal-sent';
 
+    /** Shown in place of a command line or logs when the remote secrets of the resource could not be fetched. */
+    public const HIDDEN_TEXT = '[hidden: the remote secrets of this resource could not be fetched, so this text could not be redacted]';
+
     /** Start time as `LC_ALL=C ps -o lstart` prints it, with single spaces: "Thu Dec 17 08:00:00 2026". */
     public const STARTED_AT_PATTERN = '/^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/';
 
@@ -450,10 +453,8 @@ class ServerProcesses
     }
 
     /**
-     * @return Collection<int, array<string, mixed>>
-     */
-    /**
      * @param  bool  $strict  Throw when `docker ps` fails, instead of returning no containers.
+     * @return Collection<int, array<string, mixed>>
      */
     private function listContainers(bool $strict = false): Collection
     {
@@ -517,16 +518,22 @@ class ServerProcesses
 
     /**
      * Hide the environment values and credentials of the container's resource, as the resource
-     * log pages do. Text of a container without a resource is returned as it is.
+     * log pages do. Text of a container without a resource is returned as it is. When a remote
+     * secret of the resource cannot be fetched, its value cannot be found in the text, so the
+     * whole text is hidden.
      */
-    private function redact(string $text, ?string $containerId, bool $resolveRemoteSecrets = true): string
+    private function redact(string $text, ?string $containerId): string
     {
         $container = $containerId !== null ? ($this->containerLabels[$containerId] ?? null) : null;
         if ($container === null || $text === '') {
             return $text;
         }
+        $secrets = $this->resources()->redactionSecrets($container['labels'], $container['name']);
+        if (($secrets['unresolved'] ?? []) !== []) {
+            return self::HIDDEN_TEXT;
+        }
 
-        return sanitizeLogsForExport($text, $this->resources()->redactionSecrets($container['labels'], $container['name'], $resolveRemoteSecrets));
+        return sanitizeLogsForExport($text, $secrets);
     }
 
     private function assertValidPid(int $pid): void
