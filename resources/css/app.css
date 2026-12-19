@@ -3975,6 +3975,16 @@ input[type="search"]::-webkit-search-results-decoration {
     min-width: 55rem;
 }
 
+.server-processes-table-grid {
+    grid-template-columns: minmax(12rem, 1.6fr) minmax(9rem, 1fr) minmax(7rem, 0.8fr) minmax(8rem, 0.9fr) 7.5rem;
+    min-width: 52rem;
+}
+
+.server-processes-table-grid.process-row {
+    grid-template-columns: 4.5rem minmax(12rem, 1.6fr) minmax(8rem, 1fr) minmax(7rem, 0.8fr) minmax(8rem, 0.9fr) 5.5rem 6rem;
+    min-width: 62rem;
+}
+
 .package-updates-table-grid {
     grid-template-columns: 1.25rem minmax(12rem, 1.4fr) minmax(10rem, 1fr);
 }

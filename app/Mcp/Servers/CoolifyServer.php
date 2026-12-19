@@ -79,6 +79,7 @@ use App\Mcp\Tools\ManagePrivateKey;
 use App\Mcp\Tools\ManageProject;
 use App\Mcp\Tools\ManageProxy;
 use App\Mcp\Tools\ManageRegistry;
+use App\Mcp\Tools\ManageServerProcesses;
 use App\Mcp\Tools\ManageS3Storage;
 use App\Mcp\Tools\ManageScheduledTask;
 use App\Mcp\Tools\ManageSecretManager;
@@ -213,6 +214,7 @@ MD;
         DockerCleanup::class,
         ManageDestination::class,
         ManageRegistry::class,
+        ManageServerProcesses::class,
         ManagePrivateKey::class,
         ManageS3Storage::class,
         ManageGitSource::class,
@@ -254,6 +256,7 @@ MD;
         DockerCleanup::class,
         ManageDestination::class,
         ManageRegistry::class,
+        ManageServerProcesses::class,
         ManagePrivateKey::class,
         ManageS3Storage::class,
         ManageGitSource::class,

@@ -29,6 +29,8 @@ use App\Http\Controllers\Api\SentinelController;
 use App\Http\Controllers\Api\ServerCloudflareTunnelController;
 use App\Http\Controllers\Api\ServerDockerCleanupController;
 use App\Http\Controllers\Api\ServerDockerRegistriesController;
+use App\Http\Controllers\Api\ServerProcessesController;
+use App\Http\Controllers\Api\ServerStorageController;
 use App\Http\Controllers\Api\ServerImageScanningController;
 use App\Http\Controllers\Api\ServerLogDrainsController;
 use App\Http\Controllers\Api\ServerProxyController;
@@ -210,6 +212,13 @@ Route::group([
     Route::post('/servers/{uuid}/registries', [ServerDockerRegistriesController::class, 'login'])->middleware(['api.ability:write', 'api.ability:deploy']);
     Route::post('/servers/{uuid}/registries/{registry}/check', [ServerDockerRegistriesController::class, 'check'])->middleware(['api.ability:write', 'api.ability:deploy']);
     Route::delete('/servers/{uuid}/registries/{registry}', [ServerDockerRegistriesController::class, 'logout'])->middleware(['api.ability:delete']);
+
+    Route::get('/servers/{uuid}/storage', [ServerStorageController::class, 'show'])->middleware(['api.ability:read']);
+    Route::get('/servers/{uuid}/processes', [ServerProcessesController::class, 'index'])->middleware(['api.ability:read:sensitive']);
+    Route::get('/servers/{uuid}/processes/containers/{container_id}', [ServerProcessesController::class, 'showContainer'])->middleware(['api.ability:read:sensitive']);
+    Route::post('/servers/{uuid}/processes/containers/{container_id}', [ServerProcessesController::class, 'containerAction'])->middleware(['api.ability:write']);
+    Route::get('/servers/{uuid}/processes/{pid}', [ServerProcessesController::class, 'showProcess'])->whereNumber('pid')->middleware(['api.ability:read:sensitive']);
+    Route::post('/servers/{uuid}/processes/{pid}/signal', [ServerProcessesController::class, 'signalProcess'])->whereNumber('pid')->middleware(['api.ability:write']);
 
     Route::get('/servers/{uuid}/proxy', [ServerProxyController::class, 'show'])->middleware(['api.ability:read']);
     Route::patch('/servers/{uuid}/proxy', [ServerProxyController::class, 'update'])->middleware(['api.ability:write']);
