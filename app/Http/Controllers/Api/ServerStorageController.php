@@ -58,7 +58,7 @@ class ServerStorageController extends Controller
                             new OA\Property(property: 'links', type: 'integer'),
                             new OA\Property(property: 'containers', type: 'array', items: new OA\Items(type: 'string')),
                         ])),
-                        new OA\Property(property: 'error', type: 'string', nullable: true, description: 'Set when the server is not reachable.'),
+                        new OA\Property(property: 'error', type: 'string', nullable: true, description: 'Always null in a 200 response. A 400 response for a server that is not reachable sets it.'),
                     ]
                 )
             ),
@@ -79,7 +79,7 @@ class ServerStorageController extends Controller
         }
         $this->authorize('update', $server);
         if (! $server->isFunctional()) {
-            return response()->json(['disk' => null, 'segments' => [], 'containers' => [], 'volumes' => [], 'error' => 'The server is not reachable. Validate the server to read its storage.']);
+            return response()->json(['message' => 'The server is not reachable. Validate the server to read its storage.', 'disk' => null, 'segments' => [], 'containers' => [], 'volumes' => [], 'error' => 'The server is not reachable. Validate the server to read its storage.'], 400);
         }
 
         try {

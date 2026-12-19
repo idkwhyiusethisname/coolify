@@ -75,7 +75,7 @@ class ServerProcesses
                 // A process of a container of this Coolify instance cannot be signaled from here.
                 $process['instance'] = (bool) ($container['instance'] ?? false);
                 $process['resource'] = $container['resource'] ?? null;
-                $process['command'] = $this->redact($process['command'], $container['id'] ?? null, resolveRemoteSecrets: false);
+                $process['command'] = $this->redact($process['command'], $container['id'] ?? null);
 
                 return $process;
             })
@@ -127,7 +127,8 @@ class ServerProcesses
         $checks = ["[ \"$(LC_ALL=C ps -o lstart= -p {$pid} | tr -s ' ' | sed 's/^ //')\" = ".escapeshellarg($startedAt).' ]'];
         $protected = $this->protectedContainerIds();
         if ($protected !== []) {
-            $checks[] = "! grep -qsE '".implode('|', $protected)."' /proc/{$pid}/cgroup";
+            // grep -c prints 0 only when it read the file and found no match; an unreadable file prints nothing.
+            $checks[] = "[ \"$(grep -cE '".implode('|', $protected)."' /proc/{$pid}/cgroup 2>/dev/null)\" = 0 ]";
         }
         $command = implode(' && ', [...$checks, "kill -s {$signal} {$pid}", 'echo '.self::SIGNAL_SENT]).' || true';
 
@@ -180,7 +181,7 @@ class ServerProcesses
                 ->map(fn ($bindings, $port) => collect($bindings ?? [])->map(fn ($binding) => data_get($binding, 'HostIp').':'.data_get($binding, 'HostPort').' -> '.$port)->all() ?: [$port])
                 ->flatten()->values()->all(),
             'networks' => array_keys(data_get($inspect, 'NetworkSettings.Networks') ?? []),
-            'processes' => $topLines->map(function (string $line) {
+            'processes' => $topLines->map(function (string $line) use ($container) {
                 $parts = preg_split('/\s+/', trim($line), 7);
                 if (count($parts) < 7) {
                     return null;
@@ -451,9 +452,12 @@ class ServerProcesses
     /**
      * @return Collection<int, array<string, mixed>>
      */
-    private function listContainers(): Collection
+    /**
+     * @param  bool  $strict  Throw when `docker ps` fails, instead of returning no containers.
+     */
+    private function listContainers(bool $strict = false): Collection
     {
-        $output = instant_remote_process([remoteCommandWithTimeout("docker ps -a --no-trunc --format '{{json .}}'", 20)], $this->server, false, timeout: 35) ?? '';
+        $output = instant_remote_process([remoteCommandWithTimeout("docker ps -a --no-trunc --format '{{json .}}'", 20)], $this->server, $strict, timeout: 35) ?? '';
 
         return collect($this->parseContainers($output, '', ['cpu_count' => 1, 'memory_total_bytes' => 0]));
     }
@@ -488,7 +492,9 @@ class ServerProcesses
     }
 
     /**
-     * Full IDs of the containers of this Coolify instance, read fresh from the server.
+     * Full IDs of the containers of this Coolify instance, read fresh from the server. On localhost
+     * the lookup must succeed and find them, or no signal is sent: a failed `docker ps` must not
+     * read as "nothing to protect".
      *
      * @return list<string>
      */
@@ -498,10 +504,15 @@ class ServerProcesses
             return [];
         }
 
-        return $this->listContainers()->where('instance', true)->pluck('id')
+        $ids = $this->listContainers(strict: true)->where('instance', true)->pluck('id')
             ->filter(fn (string $id) => preg_match('/^[0-9a-f]{64}$/', $id) === 1)
             ->values()
             ->all();
+        if ($ids === []) {
+            throw new RuntimeException('Could not find the containers of this Coolify instance, so no process was signaled. Try again.');
+        }
+
+        return $ids;
     }
 
     /**

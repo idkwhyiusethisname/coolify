@@ -212,6 +212,31 @@ it('shows a failed read of the server instead of an empty disk', function () {
         ->assertJsonPath('message', 'Could not read the storage of this server. Check that it is reachable and try again.');
 });
 
+it('reports a failed container listing instead of a server without containers', function () {
+    // docker ps failed, so the script printed its failure marker after the containers marker.
+    $output = str_replace('@@coolify-storage:containers', "@@coolify-storage:containers\n@@coolify-storage:containers-failed", storageSnapshotOutput());
+    fakeRemoteProcesses([
+        '*docker system df*' => Process::result(output: $output),
+        '*' => Process::result(output: ''),
+    ]);
+
+    $this->getJson("/api/v1/servers/{$this->server->uuid}/storage", storageApiToken($this->user, $this->team, ['read']))
+        ->assertStatus(400)
+        ->assertJsonPath('message', 'Could not list the containers of this server. Check that Docker is running and try again.');
+});
+
+it('answers 400 for a server that is not reachable', function () {
+    fakeServerStorage();
+    $this->server->settings->update(['is_reachable' => false]);
+    Server::flushIdentityMap();
+
+    $this->getJson("/api/v1/servers/{$this->server->uuid}/storage", storageApiToken($this->user, $this->team, ['read']))
+        ->assertStatus(400)
+        ->assertJsonPath('error', 'The server is not reachable. Validate the server to read its storage.');
+
+    Process::assertNothingRan();
+});
+
 it('returns the storage through the API with a read token', function () {
     fakeServerStorage();
 

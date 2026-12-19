@@ -43,6 +43,9 @@ class ServerStorage
             throw new RuntimeException('Could not read the storage of this server. Check that it is reachable and try again.');
         }
         $sections = $this->sections($output);
+        if (array_key_exists('containers-failed', $sections)) {
+            throw new RuntimeException('Could not list the containers of this server. Check that Docker is running and try again.');
+        }
 
         $docker = $this->parseDisk($sections['disk-docker'] ?? '');
         $data = $this->parseDisk($sections['disk-data'] ?? '');
@@ -118,7 +121,8 @@ class ServerStorage
             $marker('df-verbose'),
             remoteCommandWithTimeout("docker system df -v --format '{{json .}}'", 90).' || true',
             $marker('containers'),
-            remoteCommandWithTimeout("docker ps -a --no-trunc --format '{{json .}}'", 20).' || true',
+            // A failed listing prints its own marker, so it does not read as a server without containers.
+            remoteCommandWithTimeout("docker ps -a --no-trunc --format '{{json .}}'", 20).' || echo '.escapeshellarg(self::MARKER.'containers-failed'),
             $marker('data'),
             remoteCommandWithTimeout("du -sx -B1 {$data}", 60)." 2>/dev/null | cut -f1 || true",
         ];
